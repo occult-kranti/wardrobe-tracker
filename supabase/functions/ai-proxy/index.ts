@@ -91,7 +91,50 @@ const PAGES_ORIGIN = 'https://occult-kranti.github.io';
 function originAllowed(origin: string | null): boolean {
   if (!origin) return true;
   if (origin === PAGES_ORIGIN) return true;
+  if (origin === 'https://almari.occultkranti.com' || origin === 'https://almari1.occultkranti.com') return true;
   return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(origin);
+}
+
+/**
+ * (5) What a request may carry. Provider-side tools, connectors and extra
+ * answers are billed on top of the tokens, and `max_completion_tokens` is a
+ * second spelling of the ceiling in clamp 2. The app sends none of them.
+ */
+const ALLOWED_FIELDS = new Set(['model', 'max_tokens', 'messages', 'system', 'temperature', 'stream', 'image']);
+
+/**
+ * (6) The daily allowance, per connection and for the whole relay. Counted in
+ * Postgres (public.almari_relay_take), so every running copy of this function
+ * shares one count. Only a keyed hash that changes each day is stored, never an
+ * address. An IPv6 connection owns a whole /64, so that is what is counted.
+ * If the count can't be read, nothing is forwarded.
+ */
+function connection(address: string): string {
+  if (!address.includes(':')) return address;
+  const [head, tail] = address.toLowerCase().split('::');
+  const a = head ? head.split(':') : [], b = tail ? tail.split(':') : [];
+  const all = address.includes('::') ? [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill('0'), ...b] : a;
+  return all.slice(0, 4).map(part => part.replace(/^0+(?=.)/, '')).join(':');
+}
+async function allowance(req: Request): Promise<'ok' | 'client' | 'total' | 'unknown'> {
+  const url = Deno.env.get('SUPABASE_URL'), service = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+  if (!url || !service) return 'unknown';
+  try {
+    const address = req.headers.get('cf-connecting-ip') || req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
+    const day = new Date().toISOString().slice(0, 10);
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${service}:${day}:${connection(address)}`));
+    const client = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+    const res = await fetch(`${url.replace(/\/$/, '')}/rest/v1/rpc/almari_relay_take`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', apikey: service, authorization: `Bearer ${service}` },
+      body: JSON.stringify({ p_client: client }),
+      signal: AbortSignal.timeout(6000),
+    });
+    const said = res.ok ? await res.json() : null;
+    return said === 'ok' || said === 'client' || said === 'total' ? said : 'unknown';
+  } catch {
+    return 'unknown';
+  }
 }
 
 function json(status: number, body: unknown): Response {
@@ -148,6 +191,9 @@ Deno.serve(async (req: Request) => {
     const named = model ? `"${model.slice(0, 60)}"` : 'a model it could not read';
     return json(400, { error: `this relay does not carry ${named} — it carries: ${ALLOWED_MODELS.join(', ')}` });
   }
+  if (Object.keys(parsed as object).some(field => !ALLOWED_FIELDS.has(field))) {
+    return json(400, { error: 'this relay carries only a model, a token budget, a system note and messages' });
+  }
   const provider: 'anthropic' | 'google' | 'kimi' =
     model.startsWith('claude') ? 'anthropic'
     : model.startsWith('gemini') ? 'google'
@@ -155,7 +201,7 @@ Deno.serve(async (req: Request) => {
 
   // The ask is written down to the ceiling and sent on. A body that needed
   // nothing is forwarded exactly as it arrived, as it always was.
-  if (typeof parsed?.max_tokens === 'number' && parsed.max_tokens > MAX_TOKENS) {
+  if (parsed && !(typeof parsed.max_tokens === 'number' && parsed.max_tokens >= 1 && parsed.max_tokens <= MAX_TOKENS)) {
     parsed.max_tokens = MAX_TOKENS;
     body = JSON.stringify(parsed);
   }
@@ -169,6 +215,14 @@ Deno.serve(async (req: Request) => {
     // The app's copy for this status tells the user the house has not set a
     // key yet — keep the phrase "not configured" in this body so it matches.
     return json(503, { error: `relay not configured: ${keyName} is not set` });
+  }
+
+  const left = await allowance(req);
+  if (left === 'unknown') return json(503, { error: 'the relay could not check its daily allowance. Try again in a moment.' });
+  if (left !== 'ok') {
+    return json(429, { error: left === 'client'
+      ? 'today\u2019s photo readings for this connection are used up. They start again tomorrow.'
+      : 'today\u2019s photo readings are used up for everyone. They start again tomorrow.' });
   }
 
   const upstreamUrl =

@@ -218,13 +218,17 @@ real revoke, against a real tester's install id instead of this one.
 
 ## The relay's clamps (added 2026-08-20)
 
-`ai-proxy` is no longer a pure pass-through. Four clamps stand, each commented
+`ai-proxy` is no longer a pure pass-through. Six clamps stand, each commented
 in the function: a model allowlist (`ALLOWED_MODELS` — adding a model to the
 app now means adding it there and redeploying, or the new model answers with
 a calm 400), a `max_tokens` ceiling of 16000 (larger asks are rewritten down),
 a body-size cap sized for a prepared photograph (over it, 413), and an Origin
 check (the Pages origin and localhost pass; other browser origins get 403;
-requests with no Origin — servers, the test suite — pass). A hosting move to
+requests with no Origin — servers, the test suite — pass). Two more came on 2026-12-30: only the fields
+the app sends are carried, and a daily allowance of 30 readings per connection
+and 120 for everyone, counted by `almari_relay_take` in `setup.sql`. Run that
+file before deploying the function: without the count it forwards nothing. The
+operator workbench shares the allowance. A hosting move to
 any new origin must extend the Origin list first. Belt-and-braces: keep spend
 caps set in the Anthropic and Google consoles.
 

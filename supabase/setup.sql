@@ -283,3 +283,46 @@ drop policy if exists usage_events_insert_anon on public.usage_events;
 -- is the only writer. See step 6 of supabase/README-SETUP.md: POST an honest
 -- event and expect {stored:1}, then DELETE it back out and expect {erased:1}.
 -- ============================================================================
+
+-- ============================================================================
+-- CEILINGS. Neither door above asks for a key, so each has a daily limit.
+-- ============================================================================
+-- The usage door takes no key, so the table itself holds the ceiling.
+create or replace function public.usage_events_ceiling() returns trigger
+language plpgsql set search_path to '' as $f$
+begin
+  if (select count(*) from public.usage_events where received_at > now() - interval '1 day') >= 20000
+  or (select count(*) from public.usage_events) >= 300000 then
+    raise exception 'usage ceiling reached' using errcode = 'PT429';
+  end if;
+  return null;
+end $f$;
+revoke all on function public.usage_events_ceiling() from public, anon, authenticated;
+drop trigger if exists usage_events_ceiling on public.usage_events;
+create trigger usage_events_ceiling before insert on public.usage_events for each statement execute function public.usage_events_ceiling();
+
+-- A daily allowance for the ai-proxy function. Holds a day, a keyed hash and a count. Nothing else.
+create schema if not exists relay_private;
+revoke all on schema relay_private from public, anon, authenticated;
+create table if not exists relay_private.uses (
+  day date not null, client text not null, n integer not null default 0, primary key (day, client)
+);
+alter table relay_private.uses enable row level security;
+revoke all on relay_private.uses from public, anon, authenticated;
+create or replace function public.almari_relay_take(p_client text) returns text
+language plpgsql security definer set search_path to '' as $f$
+declare d date := (now() at time zone 'utc')::date; mine integer; everyone integer;
+begin
+  if p_client is null or p_client !~ '^[0-9a-f]{64}$' then return 'bad'; end if;
+  perform pg_advisory_xact_lock(77002);
+  delete from relay_private.uses u where u.day < d;
+  select coalesce(sum(u.n), 0) into everyone from relay_private.uses u where u.day = d;
+  if everyone >= 120 then return 'total'; end if;
+  select coalesce(max(u.n), 0) into mine from relay_private.uses u where u.day = d and u.client = p_client;
+  if mine >= 30 then return 'client'; end if;
+  insert into relay_private.uses as u (day, client, n) values (d, p_client, 1)
+    on conflict (day, client) do update set n = u.n + 1;
+  return 'ok';
+end $f$;
+revoke all on function public.almari_relay_take(text) from public, anon, authenticated;
+grant execute on function public.almari_relay_take(text) to service_role;

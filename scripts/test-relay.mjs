@@ -3,9 +3,9 @@
 //
 // Two sections, in this order:
 //
-//   1. THE CLAMPS, OFFLINE. The four clamps in supabase/functions/ai-proxy
+//   1. THE CLAMPS, OFFLINE. The six clamps in supabase/functions/ai-proxy
 //      (the model allowlist, the token ceiling, the body cap, the Origin
-//      check) are exercised with no network and no key: the function is built
+//      check, the fields and the daily allowance) are exercised with no network and no key: the function is built
 //      with esbuild and run under a Deno shim, its upstream fetch stubbed and
 //      recorded. This runs on every invocation, flag or no flag — it costs
 //      nothing, and it is the only proof of the clamps that does not wait on
@@ -69,7 +69,8 @@ async function clampsOffline() {
   // The shim: a Deno whose serve() hands us the handler and whose env holds
   // three obvious non-keys, and a fetch that records the upstream call it was
   // asked to make instead of making it. Nothing here leaves the machine.
-  const ENV = { ANTHROPIC_KEY: 'sk-not-a-key', GEMINI_KEY: 'g-not-a-key', KIMI_KEY: 'k-not-a-key' };
+  const ENV = { ANTHROPIC_KEY: 'sk-not-a-key', GEMINI_KEY: 'g-not-a-key', KIMI_KEY: 'k-not-a-key', SUPABASE_URL: 'https://db.example', SUPABASE_SERVICE_ROLE_KEY: 's-not-a-key' };
+  let left = 'ok';
   let absent = new Set();
   let handler = null;
   globalThis.Deno = {
@@ -77,7 +78,12 @@ async function clampsOffline() {
     env: { get: name => (absent.has(name) ? undefined : ENV[name]) },
   };
   const calls = [];
+  const counted = [];
   globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith('/rpc/almari_relay_take')) {
+      counted.push(JSON.parse(init.body).p_client);
+      return left === null ? new Response('{}', { status: 500 }) : Response.json(left);
+    }
     calls.push({ url, body: init?.body });
     return new Response(JSON.stringify({ ok: true }), {
       status: 200,
@@ -184,6 +190,27 @@ async function clampsOffline() {
     }
     r = await ask({ origin: 'https://evil.example', method: 'OPTIONS' });
     check('the preflight is still answered, so the 403 is readable', r.status === 204, r.status);
+
+    // (5) what a request may carry
+    for (const extra of [{ tools: [] }, { mcp_servers: [] }, { max_completion_tokens: 99999 }, { n: 8 }]) {
+      r = await ask({ raw: JSON.stringify({ model: 'k3', max_tokens: 10, messages: [], ...extra }) });
+      check(`${Object.keys(extra)[0]} is refused, nothing forwarded`, r.status === 400 && r.sent === null, r.status);
+    }
+
+    // (6) the daily allowance
+    left = 'client';
+    r = await ask({});
+    check('a used-up connection gets 429, nothing forwarded', r.status === 429 && r.sent === null, r.status);
+    left = 'total';
+    r = await ask({});
+    check('a used-up day gets 429, nothing forwarded', r.status === 429 && r.sent === null, r.status);
+    left = null;
+    r = await ask({});
+    check('an unreadable count forwards nothing', r.status === 503 && r.sent === null, r.status);
+    left = 'ok';
+    counted.length = 0;
+    for (const ip of ['2001:db8:1:2::1', '2001:db8:1:2:ffff::9', '2001:db8:1:3::1']) await ask({ headers: { 'cf-connecting-ip': ip } });
+    check('one home connection counts once, and no address is stored', counted[0] === counted[1] && counted[0] !== counted[2] && counted.every(c => /^[0-9a-f]{64}$/.test(c)), counted);
 
     // the floor that was already there
     r = await ask({ method: 'GET' });
