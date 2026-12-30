@@ -276,3 +276,5 @@ your transcript with fresh eyes.
 **Give the advice serious weight.** If you choose not to follow it, say so
 explicitly and say why — surface the conflict in your report rather than
 silently switching approach.
+
+@AGENTS.md
