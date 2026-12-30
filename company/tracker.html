@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Workroom — Almari</title>
+<meta name="description" content="Almari's project tracking portal: the launch plan as assignable work, with owners, dates, tags and notes.">
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23BE1231'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='Georgia,serif' font-size='17' fill='%23FFFDF6'%3EA%3C/text%3E%3C/svg%3E">
+<link rel="preconnect" href="https://api.fontshare.com">
+<link href="https://api.fontshare.com/v2/css?f[]=switzer@400,500,600,700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="almari.css?v=9244e523598d">
+<link rel="stylesheet" href="board.css?v=9244e523598d">
+</head>
+<body data-door="shut">
+<button class="theme-toggle" id="themeToggle" aria-label="Switch theme">Atelier</button>
+
+<div class="shell">
+  <header class="top">
+    <div>
+      <h1>The Workroom</h1>
+      <p class="sub">Almari's launch plan, as work with owners.</p>
+    </div>
+    <div class="top-right">
+      <span id="stats"></span>
+      <span id="syncState"></span>
+      <span id="who"></span>
+      <span id="doorControls"></span>
+    </div>
+  </header>
+
+  <div class="bar">
+    <div class="modes">
+      <button id="modeNow" class="on">Now</button>
+      <button id="modeBoard">Board</button>
+      <button id="modeList">List</button>
+      <button id="modeTimeline">Timeline</button>
+      <button id="modePeople">People</button>
+    </div>
+    <div class="search-wrap">
+      <input id="search" placeholder="Search tasks…" aria-label="Search tasks">
+      <span class="search-key" aria-hidden="true">/</span>
+    </div>
+    <button class="btn small" id="foldBtn">Fold all</button>
+    <button class="btn small" id="newTaskBtn" disabled>New task</button>
+    <button class="btn small primary" id="planBtn" hidden>Current plan</button>
+    <button class="btn small" id="resetBtn" hidden>Reset to meetings</button>
+    <button class="btn small warn" id="undoBtn" hidden>Undo</button>
+    <button class="btn small" id="exportBtn">Export</button>
+    <button class="btn small" id="keysBtn" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">?</button>
+  </div>
+
+  <nav id="filters" aria-label="Filters and grouping"></nav>
+  <main id="main"></main>
+
+  <section class="setup" id="setup">
+    <h2>Making this shared</h2>
+    <p class="phase-note" style="margin-top:8px">
+      Without its server settings this board saves to whichever browser you opened it
+      in. With them, everybody who answers the question at the door sees the same
+      board. The Export button gives you the whole board as a file either way.
+    </p>
+    <ol>
+      <li>In the Supabase SQL editor, run <code>supabase/workroom.sql</code> from the
+        repository. It makes the question, the count of wrong answers and the
+        functions this page calls.</li>
+      <li>Fill in the <code>SYNC</code> block at the top of <code>company/tracker.js</code>
+        with the project URL and the <b>anon</b> key, commit, and push.</li>
+      <li>Run <code>supabase/workroom-close.sql</code>. It closes the table to everyone
+        who has not answered. Never add an open policy to that table: the key is public,
+        so an open policy publishes the board.</li>
+      <li>Run <code>select almari_private.workroom_setup_link();</code> and open the link
+        it gives. It lets you choose the answer, once. The same line is the way back in
+        if the answer is forgotten.</li>
+    </ol>
+    <p class="phase-note" style="margin-top:16px">Never put passwords, bank details, or
+      anything about a person who has not consented into this board.</p>
+  </section>
+
+  <footer>
+    <span class="seal-mark" aria-hidden="true">A</span>
+    <p><b>The Workroom</b> · the business board · the plan behind it is in the repository at
+      <code>docs/28-the-company.md</code> · <a href="build.html">the technical plan</a> · <a href="ship.html">the runbook</a> ·
+      <a href="../">the app</a></p>
+    <p style="margin-top:8px">The question at the door is what keeps this board private. Signing in
+      here is only a name badge: anyone who is in can pick any name.</p>
+  </footer>
+</div>
+
+<aside id="drawer" hidden></aside>
+<div id="modal" hidden></div>
+<div id="bulkbar" hidden>
+  <span id="bulkcount"></span>
+  <button class="btn small" id="bulkNext">Next</button>
+  <button class="btn small" id="bulkOngoing">On now</button>
+  <button class="btn small" id="bulkDone">Done</button>
+  <button class="btn small" id="bulkCurrent">Pin current</button>
+  <button class="btn small" id="bulkMine">Assign me</button>
+  <button class="link" id="bulkClear">Clear</button>
+</div>
+
+<script>
+  (function () {
+    var root = document.documentElement, t = document.getElementById('themeToggle');
+    var stored = localStorage.getItem('almari-site-theme');
+    if (stored) root.dataset.theme = stored;
+    function isDark() {
+      return root.dataset.theme === 'dark' ||
+        (!root.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+    }
+    function label() { t.textContent = isDark() ? 'Pattern room' : 'Atelier'; }
+    label();
+    t.addEventListener('click', function () {
+      root.dataset.theme = isDark() ? 'light' : 'dark';
+      localStorage.setItem('almari-site-theme', root.dataset.theme);
+      label();
+    });
+  })();
+</script>
+<!-- Data first, then the door, then the engine that waits behind it.
+     ?v=dev becomes the commit when this is published. The app's service worker
+     and the browser both answer with an older copy first, and a new page with
+     an old engine opens without asking the question. -->
+<script src="tracker.js?v=9244e523598d"></script>
+<script src="gate.js?v=9244e523598d"></script>
+<script src="board.js?v=9244e523598d"></script>
+</body>
+</html>
