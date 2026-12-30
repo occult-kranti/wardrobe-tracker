@@ -71,6 +71,11 @@ jobs:
           # two pages that load and then do nothing, or do it unstyled.
           test -f dist/company/board.js
           test -f dist/company/gate.js
+          # Every file these pages load carries this commit in its address, so a
+          # browser never pairs a new page with a script it kept from before.
+          sed -i "s/?v=dev\"/?v=${GITHUB_SHA::12}\"/g" dist/company/tracker.html dist/company/build.html
+          test "$(grep -c "?v=${GITHUB_SHA::12}\"" dist/company/tracker.html)" -eq 5
+          test "$(grep -c "?v=${GITHUB_SHA::12}\"" dist/company/build.html)" -eq 5
           test -f dist/company/board.css
       # V2 lives on its own branch and is served under /v2/. It builds with
       # base './' so it can sit at any subpath. Building it here means every

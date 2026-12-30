@@ -9,8 +9,8 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23BE1231'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='Georgia,serif' font-size='17' fill='%23FFFDF6'%3EA%3C/text%3E%3C/svg%3E">
 <link rel="preconnect" href="https://api.fontshare.com">
 <link href="https://api.fontshare.com/v2/css?f[]=switzer@400,500,600,700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="almari.css">
-<link rel="stylesheet" href="board.css">
+<link rel="stylesheet" href="almari.css?v=dev">
+<link rel="stylesheet" href="board.css?v=dev">
 </head>
 <body data-door="shut">
 <button class="theme-toggle" id="themeToggle" aria-label="Switch theme">Atelier</button>
@@ -116,9 +116,12 @@
     });
   })();
 </script>
-<!-- Data first, then the door, then the engine that waits behind it. -->
-<script src="build.js"></script>
-<script src="gate.js"></script>
-<script src="board.js"></script>
+<!-- Data first, then the door, then the engine that waits behind it.
+     ?v=dev becomes the commit when this is published. The app's service worker
+     and the browser both answer with an older copy first, and a new page with
+     an old engine opens without asking the question. -->
+<script src="build.js?v=dev"></script>
+<script src="gate.js?v=dev"></script>
+<script src="board.js?v=dev"></script>
 </body>
 </html>
