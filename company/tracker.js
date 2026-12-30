@@ -17,23 +17,23 @@
 const BOARD_KEY = 'workroom';
 const BOARD_TITLE = 'The Workroom';
 
-/* SHARED. Same project and same table as the Tech Workbench, row 1 rather than
-   row 2, so the two boards sync independently without seeing each other.
+/* SHARED, behind the question at the door. The key below is public on purpose
+   (it is in a public repository, and in every app this project serves), so it
+   must never be enough by itself. Until 30 Dec 2026 it was: three `using (true)`
+   policies let anybody who found it read and rewrite this board.
 
-   The old comment here said the anon key was "safe in a page; RLS guards it".
-   That is only true when RLS is actually guarding something. The three policies
-   on this table are the `using (true)` set, which guard nothing: verified on
-   13 Aug 2026 that an anonymous caller can insert (201) and update (204). The
-   key is committed to a public repository, so anyone who finds the URL can read
-   and rewrite this board.
+   Now the table takes no direct requests at all. gate.js asks the question, the
+   database checks the answer and hands out a session that ends, and only the
+   workroom_* functions in supabase/workroom.sql read or write a board.
 
-   Knowing trade for a test. See the note in company/build.js for how to close
-   it, and note that the key must be ROTATED when you do — it is in the git
-   history permanently. */
+   Row 1 here, row 2 on the Tech Workbench, so the two boards save
+   independently. One answer opens both.
+
+   Do not add a policy to almari_workroom to make something work. An open policy
+   on that table publishes the board again. */
 const SYNC = {
   url: 'https://wvupsqfevlrmhqfjreyx.supabase.co',
   key: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind2dXBzcWZldmxybWhxZmpyZXl4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODY2NTAzMzMsImV4cCI6MjEwMjIyNjMzM30.BaCK355UlbgyJuN7qBywmN0-tAKd6yrwFd_67nfzJVw',
-  table: 'almari_workroom',
   row: 1,
   pollMs: 5000,
 };

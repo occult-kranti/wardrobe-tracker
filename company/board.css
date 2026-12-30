@@ -377,3 +377,25 @@ kbd {
   .sel { max-width: 46vw; }
   .search-key { display: none; }
 }
+
+/* -------------------------------------------------------------- the door --
+   The board stays out of sight until gate.js says the question was answered.
+   It starts shut in the HTML, so a page whose script never ran shows nothing
+   rather than everything. */
+body[data-door="shut"] > .shell, body[data-door="shut"] > #drawer,
+body[data-door="shut"] > #modal, body[data-door="shut"] > #bulkbar { display: none !important; }
+
+#door { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 72px 24px 48px; }
+.door-card { width: 100%; max-width: 420px; background: var(--surface); border: 1px solid var(--text); border-radius: 2px; padding: 32px 24px; }
+.door-name { font-family: var(--mono); font-size: 13px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-2); }
+.door-card h1 { font-family: var(--display); font-size: 30px; font-weight: 600; line-height: 1.2; margin: 8px 0 8px; }
+.door-note { font-size: 15px; line-height: 1.55; color: var(--text-2); margin-top: 8px; }
+.door-card label, .door-change label { display: block; margin-top: 16px; font-size: 14px; font-weight: 600; }
+.door-field { position: relative; margin-top: 6px; }
+/* 16px, or an iPhone zooms the page when the field is touched. */
+.door-field input { width: 100%; min-height: 48px; padding: 0 64px 0 12px; border: 1px solid var(--border); border-radius: 2px; background: var(--bg); color: var(--text); font-family: var(--ui); font-size: 16px; }
+.door-field .link { position: absolute; right: 4px; top: 0; min-height: 48px; padding: 0 10px; }
+.door-say { min-height: 24px; margin: 12px 0; font-size: 15px; line-height: 1.5; }
+.door-card .btn.primary { width: 100%; min-height: 48px; margin-left: 0; }
+.door-change .btn.primary { margin: 0 12px 0 0; }
+#doorControls { display: inline-flex; align-items: center; gap: 8px; }

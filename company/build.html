@@ -12,7 +12,7 @@
 <link rel="stylesheet" href="almari.css">
 <link rel="stylesheet" href="board.css">
 </head>
-<body>
+<body data-door="shut">
 <button class="theme-toggle" id="themeToggle" aria-label="Switch theme">Atelier</button>
 
 <div class="shell">
@@ -25,6 +25,7 @@
       <span id="stats"></span>
       <span id="syncState"></span>
       <span id="who"></span>
+      <span id="doorControls"></span>
     </div>
   </header>
 
@@ -55,56 +56,33 @@
   <section class="setup" id="setup">
     <h2>Making this shared</h2>
     <p class="phase-note" style="margin-top:8px">
-      Right now this portal saves to whichever browser you opened it in. GitHub Pages
-      serves files; it cannot hold state, so a shared board needs one small database
-      behind it. Supabase's free tier is enough for a team of four, and the setup is
-      five minutes. Until then the Export button gives you the whole board as a file.
+      Without its server settings this board saves to whichever browser you opened it
+      in. With them, everybody who answers the question at the door sees the same
+      board. The Export button gives you the whole board as a file either way.
     </p>
     <ol>
-      <li>Make a free project at <a href="https://supabase.com">supabase.com</a>.</li>
-      <li>In the SQL editor, run the block below. It makes one table with one row.
-        The three policies as written let <b>anyone holding the key</b> read and write
-        it, so read the warning under the block before you use them as they are.</li>
-      <li>Open <b>Project Settings → API</b> and copy the <b>Project URL</b> and the
-        <b>anon</b> key.</li>
-      <li>Paste both into the <code>SYNC</code> block at the top of
-        <code>company/build.js</code>, commit, and push. The header will read
-        <b>Shared</b> instead of <b>This device only</b>.</li>
+      <li>In the Supabase SQL editor, run <code>supabase/workroom.sql</code> from the
+        repository. It makes the question, the count of wrong answers and the
+        functions this page calls.</li>
+      <li>Fill in the <code>SYNC</code> block at the top of <code>company/build.js</code>
+        with the project URL and the <b>anon</b> key, commit, and push.</li>
+      <li>Run <code>supabase/workroom-close.sql</code>. It closes the table to everyone
+        who has not answered. Never add an open policy to that table: the key is public,
+        so an open policy publishes the board.</li>
+      <li>Run <code>select almari_private.workroom_setup_link();</code> and open the link
+        it gives. It lets you choose the answer, once. The same line is the way back in
+        if the answer is forgotten.</li>
     </ol>
-    <pre>create table almari_workroom (
-  id int primary key,
-  doc jsonb not null,
-  updated_at timestamptz default now()
-);
-alter table almari_workroom enable row level security;
-
--- Open to anyone with the key. Fine on a private host, NOT on a public URL:
-create policy "team read"  on almari_workroom for select using (true);
-create policy "team write" on almari_workroom for insert with check (true);
-create policy "team edit"  on almari_workroom for update using (true);
-
--- Safe on a public URL. Turn on Supabase Auth, invite the team, then use these
--- instead of the three above:
--- create policy "team read"  on almari_workroom for select using (auth.uid() is not null);
--- create policy "team write" on almari_workroom for insert with check (auth.uid() is not null);
--- create policy "team edit"  on almari_workroom for update using (auth.uid() is not null);</pre>
-    <p class="phase-note" style="margin-top:16px"><b>The key cannot go in a public
-      repository.</b> This site is served from a public repo, so committing the anon
-      key alongside the open policies above publishes read <em>and write</em> access to
-      this board to everyone. For task titles that is untidy; the moment the board holds
-      anything about a real person, a tester's email or a journalist's number, it is a
-      personal-data breach and the company answers for it under the DPDP Act. Either
-      serve the board from a private host, or turn on Supabase Auth and use the
-      commented policies. Never put passwords, bank details, or anything about a person
-      who has not consented into this board.</p>
+    <p class="phase-note" style="margin-top:16px">Never put passwords, bank details, or
+      anything about a person who has not consented into this board.</p>
   </section>
 
   <footer>
     <span class="seal-mark" aria-hidden="true">A</span>
     <p><b>The Tech Workbench</b> · the engineering board · <a href="ship.html">the runbook</a> · <a href="tracker.html">the business board</a> ·
       <a href="../">the app</a></p>
-    <p style="margin-top:8px">Signing in here is a name badge, not a password: anyone with
-      the link can pick any name. Keep the link inside the team.</p>
+    <p style="margin-top:8px">The question at the door is what keeps this board private. Signing in
+      here is only a name badge: anyone who is in can pick any name.</p>
   </footer>
 </div>
 
@@ -138,8 +116,9 @@ create policy "team edit"  on almari_workroom for update using (true);
     });
   })();
 </script>
-<!-- Data first, then the engine that reads it. -->
+<!-- Data first, then the door, then the engine that waits behind it. -->
 <script src="build.js"></script>
+<script src="gate.js"></script>
 <script src="board.js"></script>
 </body>
 </html>

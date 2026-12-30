@@ -35,6 +35,7 @@
     "test:routes": "node scripts/test-routes.mjs",
     "check:nativestorage": "node scripts/check-native-storage.mjs",
     "test:workroom": "node scripts/test-workroom.mjs",
+    "test:workroomdoor": "node scripts/test-workroom-door.mjs",
     "test:flows": "node scripts/test-flows.mjs",
     "test:features": "node scripts/test-features.mjs",
     "test:explorestress": "node scripts/test-explore-stress.mjs",

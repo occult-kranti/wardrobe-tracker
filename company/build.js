@@ -18,27 +18,21 @@ const BOARD_KEY = 'workbench';
 const BOARD_KEY_WAS = 'cuttingroom';
 const BOARD_TITLE = 'The Tech Workbench';
 
-/* SHARED, and deliberately wide open. The three policies on this table are the
-   `using (true)` set, so the key below grants read AND write to anyone who has
-   it — and it is committed to a public repository, so that is everyone who
-   finds the URL. Verified on 13 Aug 2026: anonymous insert returns 201,
-   anonymous update returns 204. Delete is the only thing refused, and only
-   because no delete policy exists.
+/* SHARED, behind the question at the door. The key below is public on purpose
+   (it is in a public repository, and in every app this project serves), so it
+   must never be enough by itself. Until 30 Dec 2026 it was: three `using (true)`
+   policies let anybody who found it read and rewrite this board.
 
-   This is a knowing trade for a test on an unlisted URL. It stops being
-   acceptable the moment this board holds anything about a real person — a
-   tester's email, a candidate's name, a journalist's number — because at that
-   point it is a personal-data breach and the company answers for it.
+   Now the table takes no direct requests at all. gate.js asks the question, the
+   database checks the answer and hands out a session that ends, and only the
+   workroom_* functions in supabase/workroom.sql read or write a board.
 
-   To close it: turn on Supabase Auth, invite the team, replace the three
-   policies with the `auth.uid() is not null` versions commented in
-   company/README-SYNC.md, and rotate this key. Rotating is required, not
-   optional — it is in the git history permanently. */
+   Do not add a policy to almari_workroom to make something work. An open policy
+   on that table publishes the board again. */
 const SYNC = {
   // Same table as the Workroom, a different row. See company/README-SYNC.md.
   url: 'https://wvupsqfevlrmhqfjreyx.supabase.co',
   key: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind2dXBzcWZldmxybWhxZmpyZXl4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODY2NTAzMzMsImV4cCI6MjEwMjIyNjMzM30.BaCK355UlbgyJuN7qBywmN0-tAKd6yrwFd_67nfzJVw',
-  table: 'almari_workroom',
   row: 2,
   pollMs: 5000,
 };

@@ -8,6 +8,7 @@
      BOARD_KEY   a short slug; namespaces this board's localStorage keys
      BOARD_TITLE what the board calls itself, for the export filename
      SYNC        the shared-storage config (see README-SYNC.md)
+     GATE        the question at the door, from gate.js
      PEOPLE      the roster
      GROUPS      the phases
      TAGS        the allowed tag vocabulary
@@ -148,26 +149,52 @@ function saveLocal() {
 }
 
 /* Shared mode: one JSON row, merged per task on write so two people editing
-   different tasks never clobber each other. Last write wins per task. */
+   different tasks never clobber each other. Last write wins per task.
+
+   Both go through gate.js: the table takes no direct requests, only the
+   server's own functions, and those want a session that an answer opened. */
 async function pullShared() {
-  const r = await fetch(`${SYNC.url}/rest/v1/${SYNC.table}?id=eq.${SYNC.row}&select=doc`, {
-    headers: { apikey: SYNC.key, Authorization: `Bearer ${SYNC.key}` },
-  });
-  if (!r.ok) throw new Error('pull ' + r.status);
-  const rows = await r.json();
-  return rows && rows[0] && rows[0].doc ? rows[0].doc : null;
+  const r = await GATE.read();
+  return r.doc || null;
 }
 
 async function pushShared(doc) {
-  const r = await fetch(`${SYNC.url}/rest/v1/${SYNC.table}?on_conflict=id`, {
-    method: 'POST',
-    headers: {
-      apikey: SYNC.key, Authorization: `Bearer ${SYNC.key}`,
-      'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates',
-    },
-    body: JSON.stringify({ id: SYNC.row, doc, updated_at: nowISO() }),
-  });
-  if (!r.ok) throw new Error('push ' + r.status);
+  await GATE.save(doc);
+}
+
+/* Whether this device holds edits the server has not had: '0' when everything
+   has gone up, otherwise a mark that is new for every edit. It is a mark and not
+   a yes because two tabs share this storage: a save may only settle the edit it
+   actually carried, never one the other tab made while it was on its way.
+
+   gate.js reads it when the door shuts. A copy that has been sent is cleared
+   from the device, and one that has not is kept until it can be. */
+const UNSENT_KEY = `almari-${BOARD_KEY}-unsent`;
+const unsentMark = () => { try { return localStorage.getItem(UNSENT_KEY); } catch { return null; } };
+const hasUnsent = () => { const m = unsentMark(); return !!m && m !== '0'; };
+const leaveMark = () => { try { localStorage.setItem(UNSENT_KEY, uid() + Date.now()); } catch { /* private mode */ } };
+function settle(mark) {
+  if (unsentMark() !== mark) return;
+  saveLocal();
+  try { localStorage.setItem(UNSENT_KEY, '0'); } catch { /* private mode */ }
+}
+/** Take in an edit another tab of this board has kept but not sent. */
+function takeKept() {
+  const kept = shared() && hasUnsent() ? loadLocal() : null;
+  if (kept && kept.seedRev === SEED_REV) STATE = mergeDocs(STATE, kept);
+}
+
+/* A session can end while the board is on screen. The question comes back over
+   it, and whatever was typed in the meantime goes up once it is answered. */
+let REOPENING = false;
+async function doorShut(e) {
+  if (!e || !e.locked || REOPENING) return;
+  REOPENING = true;
+  await GATE.ended(e.token);
+  REOPENING = false;
+  if (hasUnsent()) await persist();
+  else { saveLocal(); await poll(); }  // the copy was cleared when the door shut
+  paintIdentity();
 }
 
 function mergeDocs(mine, theirs) {
@@ -175,17 +202,26 @@ function mergeDocs(mine, theirs) {
   const byId = new Map(theirs.tasks.map(t => [t.id, t]));
   for (const t of mine.tasks) {
     const other = byId.get(t.id);
-    if (!other) { byId.set(t.id, t); continue; }
     // A row nobody here has touched must never overwrite one somebody there
     // has. This is the guard that was missing, and it is why the tie-break
     // below is a strict > rather than >=: equal timestamps mean equal content,
     // so there is nothing to win.
-    if (t.updatedAt === SEED_AT) continue;
-    if ((t.updatedAt || '') > (other.updatedAt || '')) byId.set(t.id, t);
+    //
+    // The row this page already holds is filled in rather than swapped, because
+    // an open drawer is still pointing at it: swapped, whatever was typed there
+    // next went into an object no longer on the board, and vanished.
+    if (other && (t.updatedAt === SEED_AT || !((t.updatedAt || '') > (other.updatedAt || '')))) Object.assign(t, other);
+    byId.set(t.id, t);
   }
   const people = [...theirs.people];
   for (const p of mine.people) if (!people.some(x => x.id === p.id)) people.push(p);
   return { version: 1, seedRev: SEED_REV, tasks: [...byId.values()].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)), people, updatedAt: nowISO() };
+}
+
+/** Does this device hold anything newer than the team's copy? */
+function aheadOf(remote) {
+  const theirs = new Map(remote.tasks.map(t => [t.id, t.updatedAt || '']));
+  return STATE.tasks.some(t => !theirs.has(t.id) || (t.updatedAt || '') > theirs.get(t.id));
 }
 
 /* The authored plan has changed under a document that already exists. Take the
@@ -216,33 +252,55 @@ function adoptSeed(fresh, old) {
   return fresh;
 }
 
-async function persist() {
+/* Saves go up one at a time. Two at once could arrive in the wrong order, and
+   the older one would put the board back to how it was before the newer. */
+let SAVING = Promise.resolve();
+function persist() {
+  takeKept();
   STATE.updatedAt = nowISO();
-  saveLocal();
-  if (!shared()) return;
+  if (!shared()) { saveLocal(); return SAVING; }
+  leaveMark(); saveLocal();
+  SAVING = SAVING.then(send);
+  return SAVING;
+}
+
+async function send() {
+  const mark = unsentMark();
+  if (mark === '0') return;  // the save before this one took it along
+  let failed = null;
   try {
     SYNCING = true; paintSyncState();
     const remote = await pullShared();
     STATE = mergeDocs(STATE, remote);
     await pushShared(STATE);
     LAST_SYNC = new Date();
-    saveLocal();
+    settle(mark);
   } catch (e) {
+    failed = e;
     console.warn('sync failed', e);
   } finally { SYNCING = false; paintSyncState(); render(); }
+  doorShut(failed);
 }
 
 async function poll() {
-  if (!shared() || SYNCING) return;
+  if (!shared() || SYNCING || REOPENING) return;
+  // Edits that did not go up last time go up now, rather than waiting for
+  // somebody to make another one.
+  if (hasUnsent()) { await persist(); return; }
+  const mark = unsentMark();
   try {
     const remote = await pullShared();
     if (!remote) return;
+    // Two devices saving in the same moment: the later one replaces the board
+    // without having seen the earlier edit. The device that made it notices
+    // here, and sends it again.
+    if (remote.seedRev === SEED_REV && aheadOf(remote)) { await persist(); return; }
     if ((remote.updatedAt || '') > (STATE.updatedAt || '')) {
       STATE = mergeDocs(STATE, remote);
-      saveLocal(); render();
+      settle(mark); render();
     }
     LAST_SYNC = new Date(); paintSyncState();
-  } catch { /* offline; the portal keeps working */ }
+  } catch (e) { doorShut(e); /* or offline; the portal keeps working */ }
 }
 
 /* ========================================================================== */
@@ -414,6 +472,9 @@ function paintSyncState() {
     el.innerHTML = `<span class="dot local"></span>This device only · <a href="#setup" id="setupLink">make it shared</a>`;
   } else if (SYNCING) {
     el.innerHTML = `<span class="dot sync"></span>Saving to the team…`;
+  } else if (hasUnsent()) {
+    // This used to go on saying "Shared" when nothing was getting through.
+    el.innerHTML = `<span class="dot local"></span>Not sent yet · kept on this device`;
   } else {
     el.innerHTML = `<span class="dot ok"></span>Shared${LAST_SYNC ? ' · ' + LAST_SYNC.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : ''}`;
   }
@@ -422,7 +483,7 @@ function paintSyncState() {
 function avatar(id, size) {
   const p = personById(id);
   if (!p) return '';
-  return `<span class="av ${p.tint} ${size || ''}" title="${esc(p.name)}">${esc(p.initials)}</span>`;
+  return `<span class="av ${esc(p.tint)} ${size || ''}" title="${esc(p.name)}">${esc(p.initials)}</span>`;
 }
 
 function taskRow(t) {
@@ -431,15 +492,15 @@ function taskRow(t) {
   const overdue = d !== null && d < 0 && t.status !== 'done';
   const soon = d !== null && d >= 0 && d <= 7 && t.status !== 'done';
   return `
-  <article class="task ${t.status} ${t.current ? 'is-current' : ''} ${SELECTED.has(t.id) ? 'is-sel' : ''}" data-id="${t.id}">
-    <label class="pick"><input type="checkbox" ${SELECTED.has(t.id) ? 'checked' : ''} data-pick="${t.id}" aria-label="Select"></label>
-    <div class="task-body" data-open="${t.id}">
+  <article class="task ${esc(t.status)} ${t.current ? 'is-current' : ''} ${SELECTED.has(t.id) ? 'is-sel' : ''}" data-id="${esc(t.id)}">
+    <label class="pick"><input type="checkbox" ${SELECTED.has(t.id) ? 'checked' : ''} data-pick="${esc(t.id)}" aria-label="Select"></label>
+    <div class="task-body" data-open="${esc(t.id)}">
       <div class="task-top">
-        <span class="st st-${t.status}">${statusLabel(t.status)}</span>
+        <span class="st st-${esc(t.status)}">${statusLabel(t.status)}</span>
         ${t.current ? '<span class="pin">Current focus</span>' : ''}
         ${g && VIEW.groupBy !== 'phase' && VIEW.group === 'all' ? `<span class="gtag">${esc(g.name)}</span>` : ''}
       </div>
-      <h4><button class="task-open" data-open="${t.id}">${esc(t.title)}</button></h4>
+      <h4><button class="task-open" data-open="${esc(t.id)}">${esc(t.title)}</button></h4>
       ${t.why ? `<p class="why">${esc(t.why)}</p>` : ''}
       <div class="task-meta">
         ${(t.assignees || []).length ? `<span class="avs">${t.assignees.map(a => avatar(a, 'sm')).join('')}</span>` : '<span class="unassigned">Unassigned</span>'}
@@ -504,10 +565,10 @@ function renderList() {
     <tbody>${rows.map(({ t, b }) => {
       const d = daysUntil(t.due);
       const late = d !== null && d < 0 && t.status !== 'done';
-      return `<tr class="${t.status}" data-open="${t.id}">
+      return `<tr class="${esc(t.status)}" data-open="${esc(t.id)}">
         <td class="lt">${t.current ? '<span class="pin">Now</span> ' : ''}${esc(t.title)}</td>
         <td class="lg">${esc(b.name)}</td>
-        <td><span class="st st-${t.status}">${statusLabel(t.status)}</span></td>
+        <td><span class="st st-${esc(t.status)}">${statusLabel(t.status)}</span></td>
         <td><span class="lp">${(t.assignees || []).map(a => avatar(a, 'sm')).join('') || '<span class="unassigned">—</span>'}</span></td>
         <td class="lg ${late ? 'due overdue' : ''}">${t.due ? esc(fmtDate(t.due)) : '—'}</td>
       </tr>`;
@@ -533,7 +594,7 @@ function renderTimeline() {
     for (const t of list) {
       const d = daysUntil(t.due);
       html += `
-      <div class="tl-row ${t.status} ${t.current ? 'is-current' : ''}" data-open="${t.id}">
+      <div class="tl-row ${esc(t.status)} ${t.current ? 'is-current' : ''}" data-open="${esc(t.id)}">
         <span class="tl-date">${esc(fmtDate(t.due))}</span>
         <span class="tl-bar"></span>
         <span class="tl-title">${esc(t.title)}</span>
@@ -545,7 +606,7 @@ function renderTimeline() {
   }
   if (undated.length) {
     html += `<section class="tl-month"><h3>No date yet</h3>
-      ${undated.map(t => `<div class="tl-row ${t.status}" data-open="${t.id}"><span class="tl-date">—</span><span class="tl-bar"></span><span class="tl-title">${esc(t.title)}</span><span class="tl-people">${(t.assignees || []).map(a => avatar(a, 'sm')).join('')}</span></div>`).join('')}
+      ${undated.map(t => `<div class="tl-row ${esc(t.status)}" data-open="${esc(t.id)}"><span class="tl-date">—</span><span class="tl-bar"></span><span class="tl-title">${esc(t.title)}</span><span class="tl-people">${(t.assignees || []).map(a => avatar(a, 'sm')).join('')}</span></div>`).join('')}
     </section>`;
   }
   return html + '</div>';
@@ -670,8 +731,8 @@ function renderNow() {
 
   const laneCard = t => {
     const d = daysUntil(t.due);
-    return `<div class="lane-task ${t.status} ${t.current ? 'is-current' : ''}" data-open="${t.id}">
-      <span class="lane-dot st-${t.status}" aria-hidden="true"></span>
+    return `<div class="lane-task ${esc(t.status)} ${t.current ? 'is-current' : ''}" data-open="${esc(t.id)}">
+      <span class="lane-dot st-${esc(t.status)}" aria-hidden="true"></span>
       <span class="lane-t">${esc(t.title)}</span>
       ${d !== null ? `<span class="lane-when ${d < 0 ? 'overdue' : d <= 7 ? 'soon' : ''}">${d < 0 ? `${-d}d late` : d === 0 ? 'today' : `${d}d`}</span>` : ''}
     </div>`;
@@ -741,7 +802,10 @@ function paintDrawer() {
      drawer — so a half-written note used to disappear mid-sentence, blamed on
      the network. If the focus is in here, the person is mid-thought: leave it. */
   if (!dr.hidden && dr.contains(document.activeElement)) return;
+  // A note half written when the question came back is still wanted after it.
+  const draft = !dr.hidden && dr.dataset.task === t.id && $('#drComment') ? $('#drComment').value : '';
   dr.hidden = false;
+  dr.dataset.task = t.id;
   const g = groupById(t.group);
   dr.innerHTML = `
     <div class="dr-head">
@@ -762,7 +826,7 @@ function paintDrawer() {
     <div class="dr-row">
       <label>Assigned to</label>
       <div class="chips" id="drPeople">
-        ${STATE.people.map(p => `<button class="chip ${(t.assignees || []).includes(p.id) ? 'on' : ''}" data-person="${p.id}" ${ME ? '' : 'disabled'}>${avatar(p.id, 'sm')} ${esc(p.name)}</button>`).join('')}
+        ${STATE.people.map(p => `<button class="chip ${(t.assignees || []).includes(p.id) ? 'on' : ''}" data-person="${esc(p.id)}" ${ME ? '' : 'disabled'}>${avatar(p.id, 'sm')} ${esc(p.name)}</button>`).join('')}
       </div>
     </div>
     <div class="dr-row">
@@ -794,6 +858,7 @@ function paintDrawer() {
     </div>
     <p class="dr-foot">Last change ${new Date(t.updatedAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</p>
   `;
+  if (draft && $('#drComment')) $('#drComment').value = draft;
   wireDrawer(t);
 }
 
@@ -855,9 +920,9 @@ function openSignIn() {
   m.innerHTML = `
     <div class="sheet">
       <h3>Who is working?</h3>
-      <p class="phase-note">This is a name badge, not a password. Anyone with the link can pick any name — it labels your edits and notes so the team knows who did what.</p>
+      <p class="phase-note">This is a name badge, not a password. Anyone who can open the board can pick any name — it labels your edits and notes so the team knows who did what.</p>
       <div class="who-list">
-        ${STATE.people.map(p => `<button class="who-btn" data-who="${p.id}">${avatar(p.id, 'lg')}<span><b>${esc(p.name)}</b><small>${esc(p.role || '')}</small></span></button>`).join('')}
+        ${STATE.people.map(p => `<button class="who-btn" data-who="${esc(p.id)}">${avatar(p.id, 'lg')}<span><b>${esc(p.name)}</b><small>${esc(p.role || '')}</small></span></button>`).join('')}
       </div>
       <div class="add-person">
         <input id="newPersonName" placeholder="Someone else — their name">
@@ -1254,6 +1319,8 @@ function clearFilters() {
 /* ------------------------------------------------------------------ boot -- */
 
 async function boot() {
+  // Nothing is read, drawn or sent until the question has been answered.
+  await GATE.opened();
   const local = loadLocal();
   // A device holding an older revision of the plan gets the new one, keeping
   // whatever was done on it. Without this, "I already opened this board once"
@@ -1262,21 +1329,26 @@ async function boot() {
   ME = localStorage.getItem(ME_KEY);
 
   if (shared()) {
+    const mark = unsentMark();
     try {
       const remote = await pullShared();
       if (!remote) {
         await pushShared(STATE);
       } else if (remote.seedRev === SEED_REV) {
         STATE = mergeDocs(STATE, remote);
+        /* Edits this device made and never got through are ahead of what the
+           team has. Send them now; they used to wait for the next edit. */
+        if (aheadOf(remote)) await pushShared(STATE);
       } else {
         // The shared copy predates this revision of the plan. Rebuild from the
         // new plan, carry people's work across, and publish it once so the rest
         // of the team stops reading the old one too.
-        STATE = adoptSeed(buildSeed(), remote);
+        STATE = mergeDocs(STATE, adoptSeed(buildSeed(), remote));
         await pushShared(STATE);
       }
       LAST_SYNC = new Date();
-    } catch (e) { console.warn('initial sync failed', e); }
+      settle(mark);  // and with it a copy, so this device can open the board offline
+    } catch (e) { console.warn('initial sync failed', e); doorShut(e); }
     setInterval(poll, SYNC.pollMs);
   }
 
@@ -1294,6 +1366,7 @@ async function boot() {
   if (VIEW.mine && !ME) VIEW.mine = false;
 
   buildControls(); wire(); paintIdentity(); paintViewControls(); render();
+  GATE.controls();
 }
 
 document.addEventListener('DOMContentLoaded', boot);
